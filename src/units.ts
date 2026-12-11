@@ -27,6 +27,13 @@ export function formatPower(w: number): string {
   return abs < 1000 ? `${abs} W` : `${(abs / 1000).toFixed(1)} kW`;
 }
 
+/** Energy in kWh: 2 decimals below 10 kWh, 1 up to 999.9, then MWh with 2. */
+export function formatEnergy(kwh: number): string {
+  const abs = Math.abs(kwh);
+  if (Math.round(abs * 10) >= 10_000) return `${(abs / 1000).toFixed(2)} MWh`;
+  return Math.round(abs * 100) < 1000 ? `${abs.toFixed(2)} kWh` : `${abs.toFixed(1)} kWh`;
+}
+
 export function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
@@ -34,13 +41,15 @@ export function truncate(text: string, max: number): string {
 const MAX_DUR = 6;
 const MIN_DUR = 0.75;
 const REF_W = 10_000;
+/** kWh today at which dots reach full speed in energy mode. */
+export const ENERGY_REF_KWH = 20;
 
 /**
  * Seconds for one dot to travel a line. Log-scaled against a fixed reference
  * and quantised to 0.25 s, so small sensor changes don't restart animations.
  */
-export function dotDuration(w: number): number {
+export function dotDuration(w: number, ref = REF_W): number {
   if (w <= 0) return MAX_DUR;
-  const ratio = Math.min(1, Math.log10(w + 1) / Math.log10(REF_W + 1));
+  const ratio = Math.min(1, Math.log10(w + 1) / Math.log10(ref + 1));
   return Math.round((MAX_DUR - ratio * (MAX_DUR - MIN_DUR)) * 4) / 4;
 }

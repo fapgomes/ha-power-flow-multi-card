@@ -8,14 +8,15 @@ export interface Flows {
 
 const pos = (x: number) => Math.max(0, x);
 
+/** Battery charge and discharge come from their own totals when known (energy), else from the net. */
 export function totalsFromReadings(r: Readings): Totals {
   const net = r.batteryNet ?? 0;
   return {
     solar: pos(r.solarTotal ?? 0),
     gridImport: pos(r.gridImport ?? 0),
     gridExport: pos(r.gridExport ?? 0),
-    batteryDischarge: pos(net),
-    batteryCharge: pos(-net),
+    batteryDischarge: pos(r.batteryDischarge ?? net),
+    batteryCharge: pos(r.batteryCharge ?? -net),
   };
 }
 

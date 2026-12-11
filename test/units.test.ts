@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatPower, toWatts } from '../src/units';
+import { dotDuration, ENERGY_REF_KWH, formatEnergy, formatPower, toWatts } from '../src/units';
 
 describe('toWatts', () => {
   it('normalises units', () => {
@@ -46,5 +46,23 @@ describe('review fixes', () => {
     // quantised to 0.25 s, so small changes don't alter the value
     expect(dotDuration(1000)).toBe(dotDuration(1010));
     expect((dotDuration(333) * 4) % 1).toBe(0);
+  });
+});
+
+describe('energy', () => {
+  it('formats energy', () => {
+    expect(formatEnergy(0)).toBe('0.00 kWh');
+    expect(formatEnergy(0.354)).toBe('0.35 kWh');
+    expect(formatEnergy(9.994)).toBe('9.99 kWh');
+    expect(formatEnergy(9.996)).toBe('10.0 kWh');
+    expect(formatEnergy(12.44)).toBe('12.4 kWh');
+    expect(formatEnergy(999.9)).toBe('999.9 kWh');
+    expect(formatEnergy(999.96)).toBe('1.00 MWh');
+    expect(formatEnergy(1250)).toBe('1.25 MWh');
+    expect(formatEnergy(-3.2)).toBe('3.20 kWh');
+  });
+  it('scales dot speed against a given reference', () => {
+    expect(dotDuration(20, ENERGY_REF_KWH)).toBe(0.75);
+    expect(dotDuration(20)).toBeGreaterThan(0.75);
   });
 });

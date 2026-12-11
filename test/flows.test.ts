@@ -45,4 +45,10 @@ describe('totalsFromReadings', () => {
     expect(totalsFromReadings(r)).toEqual({ solar: 100, gridImport: 0, gridExport: 10, batteryDischarge: 0, batteryCharge: 50 });
     expect(totalsFromReadings({ ...r, batteryNet: 70 }).batteryDischarge).toBe(70);
   });
+  it('uses separate battery charge and discharge when given', () => {
+    const r = { gridImport: 0, gridExport: 0, solarTotal: 0, batteryNet: -1, batteryCharge: 5, batteryDischarge: 4 } as any;
+    const t = totalsFromReadings(r);
+    expect(t.batteryCharge).toBe(5);
+    expect(t.batteryDischarge).toBe(4);
+  });
 });
