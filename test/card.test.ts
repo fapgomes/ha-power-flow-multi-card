@@ -564,3 +564,134 @@ describe('review fixes (card)', () => {
     expect(consumers[0].querySelector('title')!.textContent).toContain('Ar Condicionado da Sala');
   });
 });
+
+describe('energy mode', () => {
+  const energyFull: CardConfig = {
+    ...full, mode: 'energy',
+    grid: { entity: 'sensor.grid', energy: { consumption: 'e.gi', production: 'e.ge' } },
+    solar: { sources: [{ entity: 'sensor.s1', energy: 'e.s1' }, { entity: 'sensor.s2', energy: 'e.s2' }] },
+    battery: { banks: [
+      { power: 'sensor.b1', soc: 'sensor.soc1', energy: { charge: 'e.b1c', discharge: 'e.b1d' } },
+      { power: 'sensor.b2', soc: 'sensor.soc2', energy: { charge: 'e.b2c', discharge: 'e.b2d' } },
+    ] },
+    consumers: { columns: 2, max_visible: 6, min_energy: 0.1, devices: [
+      { entity: 'sensor.ac', name: 'ac', energy: 'e.ac' },
+      { entity: 'sensor.forno', name: 'forno', energy: 'e.forno', min_energy: 2 },
+      { entity: 'sensor.tv', name: 'tv', energy: 'e.tv' },
+    ] },
+  };
+  const kwh: Record<string, number> = {
+    'e.gi': 3.2, 'e.ge': 1, 'e.s1': 12.44, 'e.s2': 1, 'e.b1c': 3, 'e.b1d': 4, 'e.b2c': 2, 'e.b2d': 0, 'e.ac': 0.354, 'e.forno': 1.5, 'e.tv': 3,
+  };
+  const flush = async (el: Card) => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    await el.updateComplete;
+  };
+  const answer = (values: Record<string, number>) => vi.fn(async (m: any) => (m.statistic_id ? { change: values[m.statistic_id] } : {}));
+  async function mountEnergy(config: CardConfig, callWS: (m: any) => Promise<unknown> = answer(kwh), states = fullStates): Promise<Card> {
+    const el = document.createElement('power-flow-multi-card') as Card;
+    el.setConfig(config);
+    el.hass = { ...hass(states), callWS: callWS as HassLike['callWS'], config: { time_zone: 'UTC' } };
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await flush(el);
+    return el;
+  }
+  const texts = (el: Card, sel: string) => q(el, `${sel} text.value`).map((t) => t.textContent!.trim());
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('shows today\'s kWh from the statistics', async () => {
+    const el = await mountEnergy(energyFull);
+    expect(texts(el, '[data-node="grid"]').slice(0, 2)).toEqual(['← 1.00 kWh', '→ 3.20 kWh']);
+    expect(texts(el, '[data-node="solar-source"]')).toEqual(['12.4 kWh', '1.00 kWh']);
+    expect(texts(el, '[data-node="consumer"]')).toContain('0.35 kWh');
+  });
+
+  it('shows a dash before the statistics answer and for counters without statistics', async () => {
+    const pending = await mountEnergy(energyFull, () => new Promise(() => {}));
+    expect(texts(pending, '[data-node="grid"]').slice(0, 2)).toEqual(['← —', '→ —']);
+    document.body.innerHTML = '';
+    const none = await mountEnergy(energyFull, async () => ({}), { ...fullStates, 'sensor.grid': '500' });
+    const all = q(none, 'text.value').map((t) => t.textContent!);
+    expect(texts(none, '[data-node="grid"]').slice(0, 2)).toEqual(['← —', '→ —']);
+    expect(all.some((t) => t.includes('500') || / k?W$/.test(t))).toBe(false);
+  });
+
+  it('ranks consumers by today\'s kWh and applies min_energy', async () => {
+    const el = await mountEnergy(energyFull);
+    const titles = q(el, '[data-node="consumer"] > title').map((t) => t.textContent!);
+    expect(titles[0]).toMatch(/^tv:/);
+    expect(titles.some((t) => t.startsWith('forno'))).toBe(false);
+    expect(titles).toHaveLength(2);
+  });
+
+  it('shows the battery\'s daily discharge and charge separately', async () => {
+    const el = await mountEnergy(energyFull);
+    expect(texts(el, '[data-node="battery"]')).toEqual(expect.arrayContaining(['↑ 4.00 kWh', '↓ 5.00 kWh']));
+  });
+
+  it('opens the energy counter on tap', async () => {
+    const el = await mountEnergy(energyFull);
+    let detail: any;
+    el.addEventListener('hass-more-info', (e) => { detail = (e as CustomEvent).detail; });
+    (q(el, '[data-node="solar-source"]')[0] as SVGElement).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    expect(detail).toEqual({ entityId: 'e.s1' });
+  });
+
+  it('never calls callWS in power mode', async () => {
+    const callWS = vi.fn(async () => ({}));
+    await mountEnergy(full, callWS);
+    expect(callWS).not.toHaveBeenCalled();
+  });
+
+  it('refreshes every five minutes and stops once removed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const callWS = answer(kwh);
+    const el = await mountEnergy(energyFull, callWS);
+    const round = callWS.mock.calls.length;
+    expect(round).toBeGreaterThan(0);
+    vi.advanceTimersByTime(300_000);
+    await flush(el);
+    expect(callWS.mock.calls.length).toBe(2 * round);
+    el.remove();
+    vi.advanceTimersByTime(600_000);
+    expect(callWS.mock.calls.length).toBe(2 * round);
+  });
+
+  it('fetches again when the config changes', async () => {
+    const callWS = answer(kwh);
+    const el = await mountEnergy(energyFull, callWS);
+    const round = callWS.mock.calls.length;
+    expect(round).toBeGreaterThan(0);
+    el.setConfig({ ...energyFull, layout: 'vertical' });
+    await el.updateComplete;
+    await flush(el);
+    expect(callWS.mock.calls.length).toBe(2 * round);
+  });
+});
+
+describe('link_dashboard', () => {
+  it('links to the Energy dashboard only when set, in both modes', async () => {
+    expect(q(await mount(full, fullStates), '[data-link="energy"]')).toHaveLength(0);
+    document.body.innerHTML = '';
+    for (const config of [{ ...full, link_dashboard: true }, {
+      ...full, mode: 'energy' as const, link_dashboard: true, grid: { entity: 'sensor.grid', energy: { consumption: 'e.gi', production: 'e.ge' } },
+    }]) {
+      const el = await mount(config, fullStates);
+      const link = q(el, '[data-link="energy"]');
+      expect(link).toHaveLength(1);
+      expect(link[0].textContent!.trim()).toBe('Energy dashboard →');
+      const push = vi.spyOn(history, 'pushState');
+      let navigated = false;
+      const onNav = () => { navigated = true; };
+      window.addEventListener('location-changed', onNav);
+      (link[0] as HTMLElement).click();
+      window.removeEventListener('location-changed', onNav);
+      expect(push).toHaveBeenCalledWith(null, '', '/energy');
+      expect(navigated).toBe(true);
+      push.mockRestore();
+      document.body.innerHTML = '';
+    }
+  });
+});

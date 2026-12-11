@@ -16,6 +16,13 @@ export const styles = css`
   ha-card {
     padding: 8px;
   }
+  .dashboard-link {
+    text-align: right;
+    font-size: 12px;
+    color: var(--secondary-text-color);
+    cursor: pointer;
+    padding: 0 12px 8px;
+  }
   svg {
     display: block;
     width: 100%;

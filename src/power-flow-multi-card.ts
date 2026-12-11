@@ -4,14 +4,18 @@ import { computeFlows, totalsFromReadings, type Flows } from './flows';
 import { geometryFor, type Geometry, type Label } from './geometry';
 import { PILL_R, placeSatellite, type Circle, type Obstacles, type Pt, type Rect, type Slot } from './layout';
 import './editor';
+import { EnergyStore } from './energy';
 import { ConsumerRanker } from './ranking';
-import { normalizeConfig, readState } from './readings';
+import { consumerMin, normalizeConfig, readEnergyState, readState } from './readings';
 import { COLORS, styles } from './styles';
 import type { ActionConfig, CardConfig, HassLike, Readings } from './types';
-import { dotDuration, formatPower, truncate } from './units';
+import { dotDuration, ENERGY_REF_KWH, formatEnergy, formatPower, truncate } from './units';
 
-/** Below this total (W) solar counts as idle and its source pills are hidden. */
+/** Below this total (W, or kWh today in energy mode) solar counts as idle and its source pills are hidden. */
 const IDLE_SOLAR_W = 10;
+const IDLE_SOLAR_KWH = 0.01;
+/** How often (ms) energy mode fetches today's totals again. */
+const ENERGY_REFRESH_MS = 300_000;
 
 const DASH = '—';
 
@@ -61,6 +65,13 @@ export class PowerFlowMultiCard extends LitElement {
   @state() private config?: CardConfig;
   /** Consumer whose name shows while hovered, when names are hidden. */
   @state() private hovered?: { name: string; c: Circle };
+  /** Bumped whenever the energy snapshot changes, so the card re-ranks and redraws. */
+  @state() private energyRev = 0;
+
+  private readonly energy = new EnergyStore(() => { this.energyRev++; });
+  /** The config the energy totals were last fetched for. */
+  private fetchedFor?: CardConfig;
+  private refreshTimer?: ReturnType<typeof setInterval>;
 
   private ranker?: ConsumerRanker;
   private visible: string[] = [];
@@ -93,22 +104,49 @@ export class PowerFlowMultiCard extends LitElement {
     const k = c.consumers;
     this.ranker = k
       ? new ConsumerRanker({
-        maxVisible: k.max_visible!, minPower: k.min_power!, marginPct: k.sort_margin!, holdMs: k.sort_hold! * 1000,
-        minPowerById: Object.fromEntries(k.devices.filter((d) => d.min_power !== undefined).map((d) => [d.entity, d.min_power!])),
+        maxVisible: k.max_visible!, minPower: consumerMin(c, undefined), marginPct: k.sort_margin!, holdMs: k.sort_hold! * 1000,
+        minPowerById: Object.fromEntries(k.devices.map((d) => [d.entity, consumerMin(c, d)])),
       })
       : undefined;
   }
 
   getCardSize(): number {
-    return this.config?.layout === 'vertical' ? 9 : 5;
+    return (this.config?.layout === 'vertical' ? 9 : 5) + (this.config?.link_dashboard ? 1 : 0);
+  }
+
+  private get energyMode(): boolean {
+    return this.config?.mode === 'energy';
+  }
+
+  /** W in power mode; today's kWh from the statistics in energy mode. */
+  private read(hass: HassLike, config: CardConfig): Readings {
+    return config.mode === 'energy' ? readEnergyState(hass, config, this.energy.snapshot) : readState(hass, config);
+  }
+
+  private refreshEnergy(): void {
+    if (!this.hass || !this.config || !this.energyMode) return;
+    this.fetchedFor = this.config;
+    void this.energy.refresh(this.hass, this.config);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    clearInterval(this.refreshTimer);
+    this.refreshTimer = setInterval(() => this.refreshEnergy(), ENERGY_REFRESH_MS);
   }
 
   protected willUpdate(changed: PropertyValues): void {
-    if (!this.hass || !this.config || !this.ranker || !(changed.has('hass') || changed.has('config'))) return;
+    if (!this.hass || !this.config) return;
+    // A new config, or a new day, fetches today's totals again; the 5-minute timer does the rest.
+    if (this.energyMode && (this.fetchedFor !== this.config || this.energy.dayChanged(this.hass))) this.refreshEnergy();
+    if (!this.ranker || !(changed.has('hass') || changed.has('config') || changed.has('energyRev'))) return;
     const values: Record<string, number> = {};
     // Unavailable consumers are left out, so they never take a slot.
     // Children hang off their parent and never take a slot of their own.
-    for (const c of readState(this.hass, this.config).consumers) if (c.w !== null && !c.parent) values[c.id] = c.w;
+    for (const c of this.read(this.hass, this.config).consumers) if (c.w !== null && !c.parent) values[c.id] = c.w;
+    // Until today's totals arrive (or right after midnight) energy mode has no values: ranking then would
+    // empty the slots and make the first real values wait sort_hold to come back.
+    if (this.energyMode && !Object.keys(values).length) return;
     this.visible = this.ranker.update(values, Date.now());
   }
 
@@ -154,6 +192,8 @@ export class PowerFlowMultiCard extends LitElement {
     this.cancelHold();
     clearTimeout(this.tapTimer);
     this.tapTimer = undefined;
+    clearInterval(this.refreshTimer);
+    this.refreshTimer = undefined;
   }
 
   /** A path plus, when w > 0, an animated dot along it. */
@@ -161,7 +201,7 @@ export class PowerFlowMultiCard extends LitElement {
     const id = `${this.uid}-${name}`;
     const dot = w > 0
       ? svg`<circle data-dot=${name} r=${opts.r ?? 3} fill=${color}>
-          <animateMotion dur="${dotDuration(w)}s" repeatCount="indefinite"
+          <animateMotion dur="${dotDuration(w, this.energyMode ? ENERGY_REF_KWH : undefined)}s" repeatCount="indefinite"
             keyPoints=${opts.reverse ? '1;0' : '0;1'} keyTimes="0;1" calcMode="linear">
             <mpath href="#${id}"></mpath>
           </animateMotion>
@@ -305,9 +345,7 @@ export class PowerFlowMultiCard extends LitElement {
   /** Child consumers that are on: above zero and above their own (or the global) minimum power. */
   private static activeChildren(r: Readings, cfg: CardConfig): Readings['consumers'] {
     const devices = new Map((cfg.consumers?.devices ?? []).map((d) => [d.entity, d]));
-    const globalMin = cfg.consumers?.min_power ?? 0;
-    return r.consumers.filter((c) => c.parent && c.w !== null && c.w > 0
-      && c.w >= (devices.get(c.entity)?.min_power ?? globalMin));
+    return r.consumers.filter((c) => c.parent && c.w !== null && c.w > 0 && c.w >= consumerMin(cfg, devices.get(c.entity)));
   }
 
   /**
@@ -364,16 +402,31 @@ export class PowerFlowMultiCard extends LitElement {
           c.color, c.w ?? 0, { kind: 'child', r: 2 }));
         const lines: Line[] = [{ text: fmt(c.w) }];
         if (cfg.consumers?.show_percent !== false && parent.w) lines.push(nameLine(`${Math.round(((c.w ?? 0) / parent.w) * 100)}%`, 7));
-        nodes.push(this.node('child', c.entity, s, c.color, lines,
+        nodes.push(this.node('child', this.deviceEntity(cfg, c.entity), s, c.color, lines,
           { title: `${c.name}: ${fmt(c.w)}`, fontSize: Math.min(8, s.r * 0.62), strokeWidth: 1.5 }));
       });
     });
   }
 
+  /** The entity a tap on a consumer opens: its energy counter in energy mode, when it has one. */
+  private deviceEntity(cfg: CardConfig, entity: string): string {
+    const energy = cfg.mode === 'energy' ? cfg.consumers?.devices.find((d) => d.entity === entity)?.energy : undefined;
+    return energy ?? entity;
+  }
+
+  private dashboardLink(): unknown {
+    if (!this.config?.link_dashboard) return nothing;
+    return html`<div class="dashboard-link" data-link="energy" role="link" tabindex="0"
+      @click=${() => this.runAction({ action: 'navigate', navigation_path: '/energy' }, undefined)}>Energy dashboard →</div>`;
+  }
+
   protected render() {
     if (!this.config || !this.hass) return nothing;
     const cfg = this.config;
-    const r: Readings = readState(this.hass, cfg);
+    const energy = cfg.mode === 'energy';
+    /** Prefers the energy counter in energy mode, for what a tap opens. */
+    const tapEntity = (power: string | undefined, counter: string | undefined) => (energy ? counter ?? power : power);
+    const r: Readings = this.read(this.hass, cfg);
     const batteryGrid = cfg.battery?.grid_link !== false;
     const f = computeFlows(totalsFromReadings(r), r.fossilPct, batteryGrid);
     const hasSolar = !!cfg.solar;
@@ -393,10 +446,10 @@ export class PowerFlowMultiCard extends LitElement {
     const vb = g.viewBox(visible.length, columns, namesOutside);
 
     const { grid, solar, battery, home, lowCarbon } = g.nodes;
-    const solarActive = cfg.solar?.show_idle_sources || (r.solarTotal ?? 0) >= IDLE_SOLAR_W;
+    const solarActive = cfg.solar?.show_idle_sources || (r.solarTotal ?? 0) >= (energy ? IDLE_SOLAR_KWH : IDLE_SOLAR_W);
     const solarPills = solarActive ? g.solarPills(r.solarSources.length) : [];
     const bankPills = g.bankPills(r.banks.length);
-    const fmt = (w: number | null) => (w === null ? DASH : formatPower(w));
+    const fmt = (w: number | null | undefined) => (w === null || w === undefined ? DASH : energy ? formatEnergy(w) : formatPower(w));
     const homeW = r.homeEntityW ?? f.home;
 
     const paths: SVGTemplateResult[] = [];
@@ -439,14 +492,14 @@ export class PowerFlowMultiCard extends LitElement {
     if (hasLowCarbon) {
       const lowCarbonName = nameMode(cfg.low_carbon);
       nodes.push(this.node('low-carbon', cfg.low_carbon!.entity, lowCarbon, COLORS.lowCarbon, [
-        { text: r.fossilPct === null ? DASH : formatPower(f.lowCarbon) },
+        { text: energy ? fmt(r.lowCarbon) : r.fossilPct === null ? DASH : fmt(f.lowCarbon) },
         ...(lowCarbonName === 'inside' ? [nameLine('Low-carbon', 8)] : []),
       ], {
         label: lowCarbonName === 'outside' ? 'Low-carbon' : undefined, icon: 'mdi:leaf', fontSize: 11, strokeWidth: 2.5,
         iconScale: lowCarbonName === 'inside' ? 0.4 : undefined,
       }));
     }
-    const gridEntity = typeof cfg.grid.entity === 'string' ? cfg.grid.entity : cfg.grid.entity.consumption;
+    const gridEntity = tapEntity(typeof cfg.grid.entity === 'string' ? cfg.grid.entity : cfg.grid.entity.consumption, cfg.grid.energy?.consumption);
     const gridName = nameMode(cfg.grid);
     nodes.push(this.node('grid', gridEntity, grid, COLORS.gridImport, [
       { text: `${g.gridArrows.export} ${fmt(r.gridExport)}`, color: COLORS.gridExport },
@@ -457,22 +510,21 @@ export class PowerFlowMultiCard extends LitElement {
       fontSize: 11, strokeWidth: 2.5, iconScale: gridName === 'inside' ? 0.4 : 0.5,
     }));
     if (hasSolar) {
-      nodes.push(this.node('solar', cfg.solar!.entity ?? r.solarSources[0]?.entity, solar, COLORS.solar,
+      nodes.push(this.node('solar', tapEntity(cfg.solar!.entity ?? r.solarSources[0]?.entity, cfg.solar!.energy ?? cfg.solar!.sources[0]?.energy), solar, COLORS.solar,
         solarName === 'inside' ? [{ text: fmt(r.solarTotal) }, nameLine('Solar', 10)] : [{ text: fmt(r.solarTotal) }],
         { title: 'Solar', icon: 'mdi:solar-power', fontSize: 13, strokeWidth: 2.5, iconScale: solarName === 'inside' ? 0.45 : 0.5 }));
       solarPills.forEach((p, i) => {
         const s = r.solarSources[i];
-        nodes.push(this.node('solar-source', s.entity, p, COLORS.solar, [{ text: fmt(s.w ?? 0) }],
+        nodes.push(this.node('solar-source', tapEntity(s.entity, cfg.solar!.sources[i]?.energy), p, COLORS.solar, [{ text: fmt(s.w ?? 0) }],
           { title: `${s.name}: ${fmt(s.w)}`, fontSize: Math.min(8, p.r * 0.62), strokeWidth: 1.5 }));
       });
     }
     if (hasBattery) {
-      const net = r.batteryNet;
-      nodes.push(this.node('battery', r.banks[0]?.entity, battery, COLORS.batteryDischarge, [
+      nodes.push(this.node('battery', tapEntity(r.banks[0]?.entity, cfg.battery!.banks[0]?.energy?.discharge), battery, COLORS.batteryDischarge, [
         { text: r.batterySoc === null ? DASH : `${Math.round(r.batterySoc)}%` },
         // As in power-flow-card-plus: ↑ energy leaving the battery (discharge), ↓ entering it (charge).
-        { text: `↑ ${net === null ? DASH : formatPower(Math.max(net, 0))}`, color: COLORS.batteryDischarge },
-        { text: `↓ ${net === null ? DASH : formatPower(Math.max(-net, 0))}`, color: COLORS.batteryCharge },
+        { text: `↑ ${fmt(r.batteryDischarge)}`, color: COLORS.batteryDischarge },
+        { text: `↓ ${fmt(r.batteryCharge)}`, color: COLORS.batteryCharge },
         ...(batteryName === 'inside' ? [nameLine('Battery', 9)] : []),
       ], {
         title: 'Battery', fontSize: 11, strokeWidth: 2.5, icon: batteryIcon(r.batterySoc), iconColor: 'var(--primary-text-color)',
@@ -483,10 +535,11 @@ export class PowerFlowMultiCard extends LitElement {
       bankPills.forEach((p, i) => {
         const b = r.banks[i];
         const bank = cfg.battery!.banks[i];
-        nodes.push(this.node('bank', b.entity, p, COLORS.batteryDischarge,
-          [{ text: b.soc === null ? DASH : `${Math.round(b.soc)}%` }],
+        const soc = b.soc === null ? DASH : `${Math.round(b.soc)}%`;
+        nodes.push(this.node('bank', tapEntity(b.entity, bank.energy?.discharge), p, COLORS.batteryDischarge,
+          [{ text: soc }],
           {
-            title: `${b.name}: ${b.soc === null ? DASH : `${Math.round(b.soc)}%`} · ${fmt(b.w)}`, fontSize: Math.min(10, p.r * 0.62), strokeWidth: 1.5,
+            title: energy ? `${b.name}: ${soc} · ↑ ${fmt(b.discharge)} · ↓ ${fmt(b.charge)}` : `${b.name}: ${soc} · ${fmt(b.w)}`, fontSize: Math.min(10, p.r * 0.62), strokeWidth: 1.5,
             tap: bank.tap_action, hold: bank.hold_action, doubleTap: bank.double_tap_action, holdEntity: bank.soc, nodeKey: String(i),
           }));
       });
@@ -504,7 +557,7 @@ export class PowerFlowMultiCard extends LitElement {
       const name = truncate(c.name, 11);
       const kids = children.filter((k) => k.parent === c.entity);
       if (kids.length && c.w) rings.push(this.shareRing(s, c.w, kids));
-      nodes.push(this.node('consumer', c.entity, s, c.color, inside ? [{ text: fmt(c.w) }, nameLine(name, Math.min(9, CONSUMER_NAME_WIDTH / (name.length * 0.55)))] : [{ text: fmt(c.w) }], {
+      nodes.push(this.node('consumer', this.deviceEntity(cfg, c.entity), s, c.color, inside ? [{ text: fmt(c.w) }, nameLine(name, Math.min(9, CONSUMER_NAME_WIDTH / (name.length * 0.55)))] : [{ text: fmt(c.w) }], {
         label: outside ? truncate(c.name, s.col === undefined ? 16 : big ? 11 : 9) : undefined, labelSize: big ? undefined : 8,
         hoverName: showName ? undefined : c.name,
         title: `${c.name}: ${fmt(c.w)}`, labelBelow: s.labelBelow, iconScale: inside ? 0.42 : undefined,
@@ -532,7 +585,7 @@ export class PowerFlowMultiCard extends LitElement {
         ${hasBattery && batteryName === 'outside' ? this.outsideLabel(g.labels.battery, 'Battery') : nothing}
         ${paths}
         ${this.homeRing(home, f)}
-        <g data-node="home" @click=${() => this.moreInfo(cfg.home?.entity)}>
+        <g data-node="home" @click=${() => this.moreInfo(tapEntity(cfg.home?.entity, cfg.home?.energy))}>
           <title>Home</title>
           <circle class="bg" cx=${home.x} cy=${home.y} r=${home.r - 2}></circle>
           ${this.icon(home, 'mdi:home', undefined, homeLayout)}
@@ -542,6 +595,7 @@ export class PowerFlowMultiCard extends LitElement {
         ${rings}
         ${this.hoverLabel(vb.width)}
       </svg>
+      ${this.dashboardLink()}
     </ha-card>`;
   }
 }
