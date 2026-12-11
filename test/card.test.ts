@@ -631,6 +631,15 @@ describe('energy mode', () => {
     expect(texts(el, '[data-node="battery"]')).toEqual(expect.arrayContaining(['↑ 4.00 kWh', '↓ 5.00 kWh']));
   });
 
+  it('fits long kWh values inside the small pills', async () => {
+    const el = await mountEnergy(energyFull, answer({ ...kwh, 'e.s1': 9.8, 'e.s2': 6.2 }));
+    for (const n of q(el, '[data-node="solar-source"]')) {
+      const r = Number(n.querySelector('circle')!.getAttribute('r'));
+      const t = n.querySelector('text.value')!;
+      expect(t.textContent!.trim().length * 0.55 * Number(t.getAttribute('font-size'))).toBeLessThanOrEqual(2 * r - 2);
+    }
+  });
+
   it('opens the energy counter on tap', async () => {
     const el = await mountEnergy(energyFull);
     let detail: any;

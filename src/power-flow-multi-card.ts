@@ -55,6 +55,8 @@ const NAME_COLOR = 'var(--secondary-text-color)';
 const TOP_MARGIN = 6;
 /** Width (viewBox units) a name may take inside a full-size consumer circle; longer names get a smaller font. */
 const CONSUMER_NAME_WIDTH = 50;
+/** Font size for a pill's value: at most `max`, and small enough for the text to fit across the pill. */
+const pillFont = (text: string, r: number, max: number) => Math.min(max, r * 0.62, (2 * r - 2) / (text.length * 0.55));
 /** A name written inside its circle, under the value. */
 const nameLine = (text: string, size = 8): Line => ({ text, size, color: NAME_COLOR });
 
@@ -403,7 +405,7 @@ export class PowerFlowMultiCard extends LitElement {
         const lines: Line[] = [{ text: fmt(c.w) }];
         if (cfg.consumers?.show_percent !== false && parent.w) lines.push(nameLine(`${Math.round(((c.w ?? 0) / parent.w) * 100)}%`, 7));
         nodes.push(this.node('child', this.deviceEntity(cfg, c.entity), s, c.color, lines,
-          { title: `${c.name}: ${fmt(c.w)}`, fontSize: Math.min(8, s.r * 0.62), strokeWidth: 1.5 }));
+          { title: `${c.name}: ${fmt(c.w)}`, fontSize: pillFont(fmt(c.w), s.r, 8), strokeWidth: 1.5 }));
       });
     });
   }
@@ -516,7 +518,7 @@ export class PowerFlowMultiCard extends LitElement {
       solarPills.forEach((p, i) => {
         const s = r.solarSources[i];
         nodes.push(this.node('solar-source', tapEntity(s.entity, cfg.solar!.sources[i]?.energy), p, COLORS.solar, [{ text: fmt(s.w ?? 0) }],
-          { title: `${s.name}: ${fmt(s.w)}`, fontSize: Math.min(8, p.r * 0.62), strokeWidth: 1.5 }));
+          { title: `${s.name}: ${fmt(s.w)}`, fontSize: pillFont(fmt(s.w ?? 0), p.r, 8), strokeWidth: 1.5 }));
       });
     }
     if (hasBattery) {

@@ -12,7 +12,9 @@ Lovelace card for Home Assistant inspired by
 - **two layouts**: horizontal, as in the original, or vertical, which renders everything bigger in a
   narrow column;
 - **names inside the circles**, inner rings with each consumer's share of home and each child's
-  share of its parent, and optional bold text.
+  share of its parent, and optional bold text;
+- **energy mode**: today's kWh in every circle, from the same statistics as the Energy dashboard,
+  and an optional link to that dashboard.
 
 | Horizontal | Vertical |
 |---|---|
@@ -101,38 +103,44 @@ consumers:
 
 | Option | Default | Description |
 |---|---|---|
+| `mode` | `power` | `power`: instantaneous power (W); `energy`: today's energy (kWh) from the `energy` counters (see [Energy mode](#energy-mode)) |
+| `link_dashboard` | `false` | Adds a link to the Energy dashboard (`/energy`) under the drawing, in either mode |
 | `layout` | `horizontal` | `horizontal`: consumers to the right of home; `vertical`: grid on top, consumers in three columns below home (see below) |
 | `bold` | `false` | Makes all text in the card bold |
 | `grid.entity` | required | Signed entity (+ import) or `{consumption, production}` |
-| `grid.invert` | `false` | Inverts the grid sign |
+| `grid.energy` | — | Energy mode: `{consumption, production}`, the import and export counters; required in energy mode |
+| `grid.invert` | `false` | Inverts the grid sign (in energy mode, swaps import and export) |
 | `grid.show_name` | `true` | Shows the "Grid" name; `false` hides it |
 | `grid.name_inside` | `true` | Writes "Grid" inside the circle; `false` puts it outside |
 | `low_carbon.entity` | — | Grid fossil fuel percentage; low-carbon = import × (1 − %) |
 | `low_carbon.show_name` | `true` | Shows the "Low-carbon" name; `false` hides it |
 | `low_carbon.name_inside` | `true` | Writes "Low-carbon" inside the circle; `false` puts it outside |
 | `solar.entity` | sum of the sources | Total solar production |
-| `solar.sources[]` | — | `entity`, `name`, `icon` per source |
+| `solar.energy` | sum of the sources' `energy` | Energy mode: total production counter |
+| `solar.sources[]` | — | `entity`, `name`, `icon` and, for energy mode, `energy` per source |
 | `solar.show_name` | `true` | Shows the "Solar" name; `false` hides it |
 | `solar.name_inside` | `true` | Writes "Solar" inside the circle; `false` puts it outside |
 | `solar.show_idle_sources` | `false` | Keeps the source pills visible while solar is idle (total below 10 W); by default they are hidden |
 | `battery.show_name` | `true` | Shows the "Battery" name; `false` hides it |
 | `battery.name_inside` | `true` | Writes "Battery" inside the circle; `false` puts it outside |
-| `battery.banks[]` | — | `power` (+ discharge) or `{charge, discharge}`, `soc`, `name`, `capacity` (kWh, or an entity reporting it in Wh, kWh or MWh; weights the battery's state of charge), `invert`, and `tap_action`, `hold_action`, `double_tap_action` for the bank's own pill (as on the battery, defaulting to that bank's `power` and `soc`) |
+| `battery.banks[]` | — | `power` (+ discharge) or `{charge, discharge}`, `soc`, `name`, `energy` (energy mode: `{charge, discharge}` counters), `capacity` (kWh, or an entity reporting it in Wh, kWh or MWh; weights the battery's state of charge), `invert`, and `tap_action`, `hold_action`, `double_tap_action` for the bank's own pill (as on the battery, defaulting to that bank's `power` and `soc`) |
 | `battery.grid_link` | `true` | Flows between battery and grid; `false` (battery can neither charge from nor export to the grid) never attributes them and hides the line between the two |
 | `battery.tap_action` | more-info of the first bank's power | What a tap on the battery circle does: `{action: more-info, entity: …}`, `{action: navigate, navigation_path: …}`, `{action: url, url_path: …}` or `{action: none}` |
 | `battery.hold_action` | — | What a long press on the battery circle does; same actions, and `more-info` defaults to the first bank's `soc` |
 | `battery.double_tap_action` | — | What a double tap on the battery circle does; same as `hold_action`. When set, a single tap acts 250 ms later |
 | `home.entity` | computed | Home consumption; defaults to the balance of the flows |
+| `home.energy` | computed | Energy mode: home consumption counter; defaults to the balance of the flows |
 | `home.show_consumers` | `true` | Inner ring on home with one arc per visible consumer, in its colour, sized by its share of home; the rest stays grey |
 | `consumers.columns` | `2` | Grid columns to the right of home (horizontal layout only) |
 | `consumers.max_visible` | `6` | Maximum visible consumers (capped at `2 + 3 × columns`, or 12 in the vertical layout) |
 | `consumers.min_power` | `0` | Consumers below this (W) are hidden |
+| `consumers.min_energy` | `0` | Energy mode: consumers below this today (kWh) are hidden; replaces `min_power` |
 | `consumers.sort_margin` | `10` | % by which a consumer must beat another to swap places |
 | `consumers.sort_hold` | `30` | Seconds that difference must last before swapping |
 | `consumers.show_name` | `true` | Shows consumer names; `false` hides them and shows a name only while hovering its circle |
 | `consumers.name_inside` | `true` | Names inside full-size consumer circles; `false` puts them outside. Shrunken circles always have the name outside |
 | `consumers.show_percent` | `true` | Shows each child's share of its parent (%) on the child pill |
-| `consumers.devices[]` | — | `entity`, `name`, `color`, `icon`, `min_power` (W, overrides the global one for this device), `parent` (entity of another device; see below) |
+| `consumers.devices[]` | — | `entity`, `name`, `color`, `icon`, `min_power` (W, overrides the global one for this device), `parent` (entity of another device; see below), and for energy mode `energy` (counter) and `min_energy` (kWh, overrides the global one) |
 
 ### Consumer layout (horizontal)
 
@@ -169,6 +177,56 @@ circuit). The parent's value already includes the child's, so the child:
 There is only one level: a parent cannot be a child of another device.
 
 Power values accept `W`, `kW` and `MW` (read from `unit_of_measurement`).
+
+### Energy mode
+
+With `mode: energy` the card draws the same diagram with today's energy instead of power. Each
+power entity takes an `energy` counter next to it, so one config serves both modes: for both
+views, use two cards with the same config and a different `mode`.
+
+```yaml
+type: custom:power-flow-multi-card
+mode: energy
+link_dashboard: true                  # link to the Energy dashboard
+grid:
+  entity: sensor.grid_power
+  energy:                             # required in energy mode
+    consumption: sensor.grid_import_energy
+    production: sensor.grid_export_energy
+low_carbon:
+  entity: sensor.grid_fossil_fuel_percentage
+solar:
+  energy: sensor.pv_total_energy      # optional; defaults to the sum of the sources
+  sources:
+    - entity: sensor.pv_roof_south
+      energy: sensor.pv_roof_south_energy
+battery:
+  banks:
+    - power: sensor.bat1_power
+      soc: sensor.bat1_soc
+      energy:
+        charge: sensor.bat1_charge_energy
+        discharge: sensor.bat1_discharge_energy
+home:
+  energy: sensor.house_energy         # optional; defaults to the balance of the flows
+consumers:
+  min_energy: 0.1                     # kWh; replaces min_power
+  devices:
+    - entity: sensor.oven_power
+      energy: sensor.oven_energy
+      min_energy: 0.5
+```
+
+- Values are each counter's change since midnight (Home Assistant's time zone), read from the
+  recorder statistics, as the Energy dashboard does, so the numbers match. Use the same counters
+  as the Energy dashboard: they need a `state_class` (`total` or `total_increasing`). A counter
+  without statistics shows `—`, never its lifetime total.
+- The card fetches the totals when it loads, every 5 minutes and when the day turns.
+- Grid and banks always take two counters (import/export, charge/discharge): energy has no signed
+  readings. Flows between grid, solar, battery and home come from the day's totals.
+- Low-carbon is summed hour by hour: each hour's import times that hour's non-fossil share.
+- The battery shows its current state of charge and the day's discharge (↑) and charge (↓).
+- The power entities are still required; a tap opens the energy counter when there is one.
 
 ## Development
 
