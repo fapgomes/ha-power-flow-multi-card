@@ -167,25 +167,26 @@ export function readState(hass: HassLike, config: CardConfig): Readings {
   };
 }
 
-/** Readings in energy mode: today's kWh of each `energy` counter, from the statistics snapshot. */
+/**
+ * Readings in energy mode: today's kWh of each `energy` counter, from the statistics snapshot.
+ * `invert` is about a power sensor's sign; the energy counters are named, so it leaves them alone.
+ */
 export function readEnergyState(hass: HassLike, config: CardConfig, snap: EnergySnapshot): Readings {
   const kwh = (id: string | undefined): number | null => (id ? snap.values[id] ?? null : null);
-  let gridImport = kwh(config.grid.energy?.consumption);
-  let gridExport = kwh(config.grid.energy?.production);
-  if (config.grid.invert) [gridImport, gridExport] = [gridExport, gridImport];
+  const gridImport = kwh(config.grid.energy?.consumption);
+  const gridExport = kwh(config.grid.energy?.production);
 
   const solarSources = (config.solar?.sources ?? []).map((s) => ({
     entity: s.entity, name: s.name ?? friendlyName(hass, s.entity), w: kwh(s.energy),
   }));
   let solarTotal: number | null = null;
-  if (config.solar) solarTotal = config.solar.energy ? kwh(config.solar.energy) : sum(solarSources.map((s) => s.w));
+  if (config.solar) solarTotal = config.solar.energy ? kwh(config.solar.energy) : sumKnown(solarSources.map((s) => s.w));
 
   const bankCfgs = config.battery?.banks ?? [];
   const banks = bankCfgs.map((b) => {
     const entity = typeof b.power === 'string' ? b.power : b.power.discharge;
-    let charge = kwh(b.energy?.charge);
-    let discharge = kwh(b.energy?.discharge);
-    if (b.invert) [charge, discharge] = [discharge, charge];
+    const charge = kwh(b.energy?.charge);
+    const discharge = kwh(b.energy?.discharge);
     const w = charge === null && discharge === null ? null : (discharge ?? 0) - (charge ?? 0);
     return { entity, name: b.name ?? friendlyName(hass, entity), w, soc: number(hass, b.soc), charge, discharge };
   });

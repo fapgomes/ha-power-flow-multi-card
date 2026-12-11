@@ -109,7 +109,7 @@ consumers:
 | `bold` | `false` | Makes all text in the card bold |
 | `grid.entity` | required | Signed entity (+ import) or `{consumption, production}` |
 | `grid.energy` | — | Energy mode: `{consumption, production}`, the import and export counters; required in energy mode |
-| `grid.invert` | `false` | Inverts the grid sign (in energy mode, swaps import and export) |
+| `grid.invert` | `false` | Inverts the grid sign (power only: the energy counters are named, so it leaves them alone) |
 | `grid.show_name` | `true` | Shows the "Grid" name; `false` hides it |
 | `grid.name_inside` | `true` | Writes "Grid" inside the circle; `false` puts it outside |
 | `low_carbon.entity` | — | Grid fossil fuel percentage; low-carbon = import × (1 − %) |
@@ -221,9 +221,11 @@ consumers:
   recorder statistics, as the Energy dashboard does, so the numbers match. Use the same counters
   as the Energy dashboard: they need a `state_class` (`total` or `total_increasing`). A counter
   without statistics shows `—`, never its lifetime total.
-- The card fetches the totals when it loads, every 5 minutes and when the day turns.
+- The card fetches the totals when it is shown, every 5 minutes and when the day turns. Until they
+  arrive, or when a counter has no statistics, the values that depend on it show `—`.
 - Grid and banks always take two counters (import/export, charge/discharge): energy has no signed
-  readings. Flows between grid, solar, battery and home come from the day's totals.
+  readings, and `invert` does not apply to them. Flows between grid, solar, battery and home come
+  from the day's totals.
 - Low-carbon is summed hour by hour: each hour's import times that hour's non-fossil share.
 - The battery shows its current state of charge and the day's discharge (↑) and charge (↓).
 - The power entities are still required; a tap opens the energy counter when there is one.

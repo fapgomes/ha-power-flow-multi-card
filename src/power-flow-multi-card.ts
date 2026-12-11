@@ -135,6 +135,8 @@ export class PowerFlowMultiCard extends LitElement {
     super.connectedCallback();
     clearInterval(this.refreshTimer);
     this.refreshTimer = setInterval(() => this.refreshEnergy(), ENERGY_REFRESH_MS);
+    // Shown again (e.g. back from another view): the totals may be hours old.
+    this.refreshEnergy();
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -405,7 +407,7 @@ export class PowerFlowMultiCard extends LitElement {
         const lines: Line[] = [{ text: fmt(c.w) }];
         if (cfg.consumers?.show_percent !== false && parent.w) lines.push(nameLine(`${Math.round(((c.w ?? 0) / parent.w) * 100)}%`, 7));
         nodes.push(this.node('child', this.deviceEntity(cfg, c.entity), s, c.color, lines,
-          { title: `${c.name}: ${fmt(c.w)}`, fontSize: pillFont(fmt(c.w), s.r, 8), strokeWidth: 1.5 }));
+          { title: `${c.name}: ${fmt(c.w)}`, fontSize: this.energyMode ? pillFont(fmt(c.w), s.r, 8) : Math.min(8, s.r * 0.62), strokeWidth: 1.5 }));
       });
     });
   }
@@ -452,7 +454,10 @@ export class PowerFlowMultiCard extends LitElement {
     const solarPills = solarActive ? g.solarPills(r.solarSources.length) : [];
     const bankPills = g.bankPills(r.banks.length);
     const fmt = (w: number | null | undefined) => (w === null || w === undefined ? DASH : energy ? formatEnergy(w) : formatPower(w));
-    const homeW = r.homeEntityW ?? f.home;
+    // In energy mode home is only computed once every flow it comes from is known, so a missing answer shows a dash, not 0.
+    const flowsKnown = r.gridImport !== null && r.gridExport !== null && (!hasSolar || r.solarTotal !== null)
+      && (!hasBattery || (r.batteryCharge !== null && r.batteryDischarge !== null));
+    const homeW = r.homeEntityW ?? (!energy || flowsKnown ? f.home : null);
 
     const paths: SVGTemplateResult[] = [];
     if (hasLowCarbon) {
@@ -517,8 +522,10 @@ export class PowerFlowMultiCard extends LitElement {
         { title: 'Solar', icon: 'mdi:solar-power', fontSize: 13, strokeWidth: 2.5, iconScale: solarName === 'inside' ? 0.45 : 0.5 }));
       solarPills.forEach((p, i) => {
         const s = r.solarSources[i];
-        nodes.push(this.node('solar-source', tapEntity(s.entity, cfg.solar!.sources[i]?.energy), p, COLORS.solar, [{ text: fmt(s.w ?? 0) }],
-          { title: `${s.name}: ${fmt(s.w)}`, fontSize: pillFont(fmt(s.w ?? 0), p.r, 8), strokeWidth: 1.5 }));
+        // Power shows a missing source as 0 W, as before; energy shows a dash.
+        const value = fmt(energy ? s.w : s.w ?? 0);
+        nodes.push(this.node('solar-source', tapEntity(s.entity, cfg.solar!.sources[i]?.energy), p, COLORS.solar, [{ text: value }],
+          { title: `${s.name}: ${fmt(s.w)}`, fontSize: energy ? pillFont(value, p.r, 8) : Math.min(8, p.r * 0.62), strokeWidth: 1.5 }));
       });
     }
     if (hasBattery) {
@@ -568,7 +575,7 @@ export class PowerFlowMultiCard extends LitElement {
     });
 
     const shown = visible.filter((c) => (c.w ?? 0) > 0);
-    if (cfg.home?.show_consumers !== false && homeW > 0 && shown.length) rings.push(this.shareRing(home, homeW, shown, 'home', 8));
+    if (cfg.home?.show_consumers !== false && homeW !== null && homeW > 0 && shown.length) rings.push(this.shareRing(home, homeW, shown, 'home', 8));
 
     const homeLayout = PowerFlowMultiCard.iconLayout(home, [], [13], 0.5);
     this.childPills(g, cfg, children, visible, slots, vb, { solarPills, bankPills, hasSolar, hasBattery, hasLowCarbon, solarName, batteryName }, paths, nodes, fmt);

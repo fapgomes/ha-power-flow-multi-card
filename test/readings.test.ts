@@ -210,21 +210,22 @@ describe('readEnergyState', () => {
     const r = readEnergyState(states, cfg, snap);
     expect(r).toMatchObject({ gridImport: 3, gridExport: 1, fossilPct: 40, lowCarbon: 1.2, solarTotal: 2, homeEntityW: 6 });
     expect(r.solarSources).toEqual([{ entity: 'sensor.s1', name: 'S1', w: 2 }, { entity: 'sensor.s2', name: 'sensor.s2', w: null }]);
+    // invert is about the power sensor's sign: the energy counters are named, so it leaves them alone.
     const inv = readEnergyState(states, { ...cfg, grid: { ...cfg.grid, invert: true } }, snap);
-    expect(inv).toMatchObject({ gridImport: 1, gridExport: 3 });
+    expect(inv).toMatchObject({ gridImport: 3, gridExport: 1 });
   });
 
   it('uses solar.energy as the total when set', () => {
     expect(readEnergyState(states, { ...cfg, solar: { ...cfg.solar!, energy: 'st' } }, { ...snap, values: { ...snap.values, st: 9 } }).solarTotal).toBe(9);
   });
 
-  it('sums each bank\'s charge and discharge, swapped by invert', () => {
+  it('sums each bank\'s charge and discharge, which invert leaves alone', () => {
     const r = readEnergyState(states, cfg, snap);
     expect(r.banks[0]).toMatchObject({ name: 'B1', charge: 5, discharge: 4, w: -1, soc: 60 });
-    expect(r.banks[1]).toMatchObject({ charge: 0.5, discharge: 1, w: 0.5, soc: 40 });
-    expect(r.batteryCharge).toBe(5.5);
-    expect(r.batteryDischarge).toBe(5);
-    expect(r.batteryNet).toBeCloseTo(-0.5);
+    expect(r.banks[1]).toMatchObject({ charge: 1, discharge: 0.5, w: -0.5, soc: 40 });
+    expect(r.batteryCharge).toBe(6);
+    expect(r.batteryDischarge).toBe(4.5);
+    expect(r.batteryNet).toBeCloseTo(-1.5);
     expect(r.batterySoc).toBe(50);
   });
 
@@ -234,6 +235,7 @@ describe('readEnergyState', () => {
     expect(r.batteryCharge).toBeNull();
     expect(r.batteryNet).toBeNull();
     expect(r.gridImport).toBeNull();
+    expect(r.solarTotal).toBeNull();
     const ok = readEnergyState(states, cfg, snap);
     expect(ok.consumers[0]).toMatchObject({ id: 'sensor.a', entity: 'sensor.a', name: 'A', color: '#f00', w: 1.5 });
     expect(ok.consumers[1]).toMatchObject({ w: null, parent: 'sensor.a' });

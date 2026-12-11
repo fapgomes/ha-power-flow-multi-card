@@ -540,6 +540,15 @@ describe('power-flow-multi-card', () => {
     });
   });
 
+  it('keeps the power pills\' font size, even on the small vertical pills', async () => {
+    const four = { ...full, layout: 'vertical' as const, solar: { sources: [...full.solar!.sources, { entity: 'sensor.s4' }] } };
+    const el = await mount(four, { ...fullStates, 'sensor.s4': '1200' });
+    for (const n of q(el, '[data-node="solar-source"]')) {
+      const r = Number(n.querySelector('circle')!.getAttribute('r'));
+      expect(Number(n.querySelector('text.value')!.getAttribute('font-size'))).toBeCloseTo(Math.min(8, r * 0.62));
+    }
+  });
+
   it('only animates flows above zero', async () => {
     const el = await mount(full, fullStates);
     // grid import 320 → grid-to-home dot exists; nothing exported → no solar-to-grid dot
@@ -629,6 +638,23 @@ describe('energy mode', () => {
   it('shows the battery\'s daily discharge and charge separately', async () => {
     const el = await mountEnergy(energyFull);
     expect(texts(el, '[data-node="battery"]')).toEqual(expect.arrayContaining(['↑ 4.00 kWh', '↓ 5.00 kWh']));
+  });
+
+  it('shows a dash for home, solar and the source pills when their counters have no values', async () => {
+    const el = await mountEnergy({ ...energyFull, solar: { ...energyFull.solar!, show_idle_sources: true } }, async () => ({}));
+    expect(texts(el, '[data-node="home"]')).toEqual(['—']);
+    expect(texts(el, '[data-node="solar"]')[0]).toBe('—');
+    expect(texts(el, '[data-node="solar-source"]')).toEqual(['—', '—']);
+  });
+
+  it('fetches again when it is shown again', async () => {
+    const callWS = answer(kwh);
+    const el = await mountEnergy(energyFull, callWS);
+    const round = callWS.mock.calls.length;
+    el.remove();
+    document.body.appendChild(el);
+    await flush(el);
+    expect(callWS.mock.calls.length).toBe(2 * round);
   });
 
   it('fits long kWh values inside the small pills', async () => {
