@@ -31,6 +31,25 @@ function labelRect(l: Label, chars: number, size = 10): Rect {
   return { x0, y0: l.y - size, x1: x0 + w, y1: l.y + 2 };
 }
 
+/**
+ * WebKit draws a positioned element inside <foreignObject> without the SVG's viewBox scale
+ * (WebKit bug 23113), and HA's ha-svg-icon is position: relative: in Safari the icons land
+ * outside their circles. This sheet, added to each ha-icon's shadow root, takes it out of
+ * positioned layout.
+ */
+let iconFix: CSSStyleSheet | undefined;
+/** Adds iconFix to every ha-icon under `root`; false when some ha-icon has no shadow root yet. */
+function fixIcons(root: ParentNode): boolean {
+  iconFix ??= (() => { const s = new CSSStyleSheet(); s.replaceSync('ha-svg-icon { position: static !important; }'); return s; })();
+  let all = true;
+  for (const icon of Array.from(root.querySelectorAll('ha-icon'))) {
+    const shadow = icon.shadowRoot;
+    if (!shadow) all = false;
+    else if (!shadow.adoptedStyleSheets.includes(iconFix)) shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, iconFix];
+  }
+  return all;
+}
+
 type NameMode = 'inside' | 'outside' | 'none';
 const nameMode = (o?: { show_name?: boolean; name_inside?: boolean }): NameMode =>
   o?.show_name === false ? 'none' : o?.name_inside === false ? 'outside' : 'inside';
@@ -189,6 +208,11 @@ export class PowerFlowMultiCard extends LitElement {
   private cancelHold(): void {
     clearTimeout(this.holdTimer);
     this.holdTimer = undefined;
+  }
+
+  protected updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (!fixIcons(this.renderRoot)) void customElements.whenDefined('ha-icon').then(() => this.requestUpdate());
   }
 
   disconnectedCallback(): void {
