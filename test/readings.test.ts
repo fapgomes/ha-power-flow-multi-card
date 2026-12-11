@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeConfig, readState } from '../src/readings';
+import { consumerMin, normalizeConfig, readState } from '../src/readings';
 import type { CardConfig, HassLike } from '../src/types';
 
 function hass(states: Record<string, [string, string?]>): HassLike {
@@ -156,5 +156,33 @@ describe('layout', () => {
     expect(normalizeConfig(structuredClone(base)).consumers!.max_visible).toBe(8);
     expect(normalizeConfig({ ...structuredClone(base), layout: 'vertical' }).consumers!.max_visible).toBe(11);
     expect(normalizeConfig({ ...structuredClone(base), layout: 'vertical', consumers: { max_visible: 30, devices: [] } }).consumers!.max_visible).toBe(12);
+  });
+});
+
+describe('energy mode config', () => {
+  const energyCfg = (extra: Partial<CardConfig> = {}): CardConfig => ({
+    type: 't', mode: 'energy', grid: { entity: 'sensor.g', energy: { consumption: 'sensor.gi', production: 'sensor.ge' } }, ...extra,
+  });
+  it('requires grid.energy in energy mode', () => {
+    expect(() => normalizeConfig({ type: 't', mode: 'energy', grid: { entity: 'sensor.g' } })).toThrow('grid.energy');
+    expect(() => normalizeConfig({ type: 't', mode: 'energy', grid: { entity: 'sensor.g', energy: { consumption: 'sensor.gi' } as any } })).toThrow('grid.energy');
+    expect(() => normalizeConfig(energyCfg())).not.toThrow();
+    expect(() => normalizeConfig({ type: 't', grid: { entity: 'sensor.g' } })).not.toThrow();
+  });
+  it('defaults min_energy to 0 and picks the minimum by mode', () => {
+    const devices = [{ entity: 'sensor.a', min_power: 50, min_energy: 0.5 }, { entity: 'sensor.b' }];
+    const e = normalizeConfig(energyCfg({ consumers: { min_power: 5, min_energy: 0.1, devices } }));
+    expect(consumerMin(e, devices[0])).toBe(0.5);
+    expect(consumerMin(e, devices[1])).toBe(0.1);
+    const p = normalizeConfig({ type: 't', grid: { entity: 'sensor.g' }, consumers: { min_power: 5, min_energy: 0.1, devices } });
+    expect(consumerMin(p, devices[0])).toBe(50);
+    expect(consumerMin(p, devices[1])).toBe(5);
+    expect(normalizeConfig(energyCfg({ consumers: { devices: [] } })).consumers!.min_energy).toBe(0);
+  });
+  it('reports battery charge and discharge from the net in power mode', () => {
+    const r = readState(hass({ 'sensor.g': ['0', 'W'], 'sensor.b1': ['-300', 'W'], 'sensor.soc1': ['50', '%'] }),
+      { type: 't', grid: { entity: 'sensor.g' }, battery: { banks: [{ power: 'sensor.b1', soc: 'sensor.soc1' }] } });
+    expect(r.batteryCharge).toBe(300);
+    expect(r.batteryDischarge).toBe(0);
   });
 });

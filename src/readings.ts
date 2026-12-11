@@ -1,11 +1,14 @@
 import { geometryFor } from './geometry';
-import type { BankPower, CardConfig, HassLike, Readings } from './types';
+import type { BankPower, CardConfig, DeviceConfig, HassLike, Readings } from './types';
 import { toKwh, toWatts } from './units';
 
 export const DEFAULT_CONSUMER_COLOR = '#9e9e9e';
 
 export function normalizeConfig(config: CardConfig): CardConfig {
   if (!config?.grid?.entity) throw new Error('grid.entity is required');
+  if (config.mode === 'energy' && !(config.grid.energy?.consumption && config.grid.energy?.production)) {
+    throw new Error('grid.energy.consumption and grid.energy.production are required in energy mode');
+  }
   config.solar?.sources?.forEach((s, i) => {
     if (!s?.entity) throw new Error(`solar.sources[${i}].entity is required`);
   });
@@ -34,11 +37,19 @@ export function normalizeConfig(config: CardConfig): CardConfig {
       columns,
       max_visible: Math.max(0, Math.min(config.consumers.max_visible ?? 6, capacity)),
       min_power: config.consumers.min_power ?? 0,
+      min_energy: config.consumers.min_energy ?? 0,
       sort_margin: config.consumers.sort_margin ?? 10,
       sort_hold: config.consumers.sort_hold ?? 30,
       devices: config.consumers.devices ?? [],
     },
   };
+}
+
+/** A consumer's minimum, by mode: min_energy (kWh) in energy mode, min_power (W) otherwise; the device's own first. */
+export function consumerMin(config: CardConfig, device: DeviceConfig | undefined): number {
+  return config.mode === 'energy'
+    ? device?.min_energy ?? config.consumers?.min_energy ?? 0
+    : device?.min_power ?? config.consumers?.min_power ?? 0;
 }
 
 function watts(hass: HassLike, entity: string | undefined): number | null {
@@ -130,6 +141,8 @@ export function readState(hass: HassLike, config: CardConfig): Readings {
     solarTotal,
     banks,
     batteryNet,
+    batteryCharge: batteryNet === null ? null : Math.max(-batteryNet, 0),
+    batteryDischarge: batteryNet === null ? null : Math.max(batteryNet, 0),
     batterySoc,
     homeEntityW: watts(hass, config.home?.entity),
     consumers: (config.consumers?.devices ?? []).map((d) => ({
