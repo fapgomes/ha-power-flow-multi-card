@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { consumerMin, normalizeConfig, readState } from '../src/readings';
+import { consumerMin, normalizeConfig, readEnergyState, readState } from '../src/readings';
 import type { CardConfig, HassLike } from '../src/types';
 
 function hass(states: Record<string, [string, string?]>): HassLike {
@@ -184,5 +184,58 @@ describe('energy mode config', () => {
       { type: 't', grid: { entity: 'sensor.g' }, battery: { banks: [{ power: 'sensor.b1', soc: 'sensor.soc1' }] } });
     expect(r.batteryCharge).toBe(300);
     expect(r.batteryDischarge).toBe(0);
+  });
+});
+
+describe('readEnergyState', () => {
+  const cfg: CardConfig = {
+    type: 't', mode: 'energy',
+    grid: { entity: 'sensor.g', energy: { consumption: 'gi', production: 'ge' } },
+    low_carbon: { entity: 'sensor.fossil' },
+    solar: { sources: [{ entity: 'sensor.s1', name: 'S1', energy: 's1e' }, { entity: 'sensor.s2', energy: 's2e' }] },
+    battery: { banks: [
+      { power: 'sensor.b1', soc: 'sensor.soc1', name: 'B1', energy: { charge: 'b1c', discharge: 'b1d' } },
+      { power: 'sensor.b2', soc: 'sensor.soc2', energy: { charge: 'b2c', discharge: 'b2d' }, invert: true },
+    ] },
+    home: { energy: 'he' },
+    consumers: { devices: [{ entity: 'sensor.a', name: 'A', color: '#f00', energy: 'ae' }, { entity: 'sensor.b', parent: 'sensor.a' }] },
+  };
+  const states = hass({ 'sensor.fossil': ['40', '%'], 'sensor.soc1': ['60', '%'], 'sensor.soc2': ['40', '%'], 'sensor.g': ['999', 'W'] });
+  const snap = {
+    values: { gi: 3, ge: 1, s1e: 2, s2e: null, b1c: 5, b1d: 4, b2c: 1, b2d: 0.5, he: 6, ae: 1.5 },
+    lowCarbon: 1.2,
+  };
+
+  it('reads grid, low-carbon, solar and home from the snapshot', () => {
+    const r = readEnergyState(states, cfg, snap);
+    expect(r).toMatchObject({ gridImport: 3, gridExport: 1, fossilPct: 40, lowCarbon: 1.2, solarTotal: 2, homeEntityW: 6 });
+    expect(r.solarSources).toEqual([{ entity: 'sensor.s1', name: 'S1', w: 2 }, { entity: 'sensor.s2', name: 'sensor.s2', w: null }]);
+    const inv = readEnergyState(states, { ...cfg, grid: { ...cfg.grid, invert: true } }, snap);
+    expect(inv).toMatchObject({ gridImport: 1, gridExport: 3 });
+  });
+
+  it('uses solar.energy as the total when set', () => {
+    expect(readEnergyState(states, { ...cfg, solar: { ...cfg.solar!, energy: 'st' } }, { ...snap, values: { ...snap.values, st: 9 } }).solarTotal).toBe(9);
+  });
+
+  it('sums each bank\'s charge and discharge, swapped by invert', () => {
+    const r = readEnergyState(states, cfg, snap);
+    expect(r.banks[0]).toMatchObject({ name: 'B1', charge: 5, discharge: 4, w: -1, soc: 60 });
+    expect(r.banks[1]).toMatchObject({ charge: 0.5, discharge: 1, w: 0.5, soc: 40 });
+    expect(r.batteryCharge).toBe(5.5);
+    expect(r.batteryDischarge).toBe(5);
+    expect(r.batteryNet).toBeCloseTo(-0.5);
+    expect(r.batterySoc).toBe(50);
+  });
+
+  it('gives null for devices and banks without counters or values', () => {
+    const r = readEnergyState(states, cfg, { values: {}, lowCarbon: null });
+    expect(r.consumers.map((c) => c.w)).toEqual([null, null]);
+    expect(r.batteryCharge).toBeNull();
+    expect(r.batteryNet).toBeNull();
+    expect(r.gridImport).toBeNull();
+    const ok = readEnergyState(states, cfg, snap);
+    expect(ok.consumers[0]).toMatchObject({ id: 'sensor.a', entity: 'sensor.a', name: 'A', color: '#f00', w: 1.5 });
+    expect(ok.consumers[1]).toMatchObject({ w: null, parent: 'sensor.a' });
   });
 });

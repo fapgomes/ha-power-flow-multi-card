@@ -73,6 +73,8 @@ export interface Readings {
   gridImport: number | null;
   gridExport: number | null;
   fossilPct: number | null;
+  /** Today's low-carbon kWh from the statistics (energy mode only); in power mode it comes from the flows. */
+  lowCarbon?: number | null;
   solarSources: { entity: string; name: string; w: number | null }[];
   solarTotal: number | null;
   /** w: + discharge, − charge */

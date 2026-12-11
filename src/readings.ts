@@ -1,5 +1,6 @@
 import { geometryFor } from './geometry';
-import type { BankPower, CardConfig, DeviceConfig, HassLike, Readings } from './types';
+import type { EnergySnapshot } from './energy';
+import type { BankConfig, BankPower, CardConfig, DeviceConfig, HassLike, Readings } from './types';
 import { toKwh, toWatts } from './units';
 
 export const DEFAULT_CONSUMER_COLOR = '#9e9e9e';
@@ -93,6 +94,31 @@ function signed(hass: HassLike, e: string | BankPower, invert = false): number |
 }
 
 const sum = (xs: (number | null)[]) => xs.reduce<number>((a, x) => a + (x ?? 0), 0);
+/** Sum of the values, or null when none is known. */
+const sumKnown = (xs: (number | null)[]) => (xs.some((x) => x !== null) ? sum(xs) : null);
+
+/** The battery's state of charge: weighted by capacity when every bank has one, else the plain average. */
+function batterySocOf(hass: HassLike, bankCfgs: BankConfig[], socs: (number | null)[]): number | null {
+  const caps = bankCfgs.map((b) => capacity(hass, b.capacity));
+  const withSoc = socs.map((soc, i) => ({ soc, cap: caps[i] })).filter((b) => b.soc !== null);
+  if (!withSoc.length) return null;
+  // Weighted only when every bank has a capacity, so a sensor that drops out falls back to the plain average.
+  const weighted = caps.every((c) => c !== null && c > 0);
+  const totalCap = weighted ? sum(withSoc.map((b) => b.cap!)) : withSoc.length;
+  return sum(withSoc.map((b) => b.soc! * (weighted ? b.cap! : 1))) / totalCap;
+}
+
+function consumersOf(hass: HassLike, config: CardConfig, value: (d: DeviceConfig) => number | null): Readings['consumers'] {
+  return (config.consumers?.devices ?? []).map((d) => ({
+    id: d.entity,
+    entity: d.entity,
+    name: d.name ?? friendlyName(hass, d.entity),
+    color: d.color ?? DEFAULT_CONSUMER_COLOR,
+    icon: d.icon,
+    w: value(d),
+    parent: d.parent,
+  }));
+}
 
 export function readState(hass: HassLike, config: CardConfig): Readings {
   let gridImport: number | null;
@@ -123,15 +149,7 @@ export function readState(hass: HassLike, config: CardConfig): Readings {
     return { entity, name: b.name ?? friendlyName(hass, entity), w: signed(hass, b.power, b.invert), soc: number(hass, b.soc) };
   });
   const batteryNet = banks.length ? sum(banks.map((b) => b.w)) : null;
-  let batterySoc: number | null = null;
-  const caps = bankCfgs.map((b) => capacity(hass, b.capacity));
-  const withSoc = banks.map((b, i) => ({ soc: b.soc, cap: caps[i] })).filter((b) => b.soc !== null);
-  if (withSoc.length) {
-    // Weighted only when every bank has a capacity, so a sensor that drops out falls back to the plain average.
-    const weighted = caps.every((c) => c !== null && c > 0);
-    const totalCap = weighted ? sum(withSoc.map((b) => b.cap!)) : withSoc.length;
-    batterySoc = sum(withSoc.map((b) => b.soc! * (weighted ? b.cap! : 1))) / totalCap;
-  }
+  const batterySoc = batterySocOf(hass, bankCfgs, banks.map((b) => b.soc));
 
   return {
     gridImport,
@@ -145,14 +163,48 @@ export function readState(hass: HassLike, config: CardConfig): Readings {
     batteryDischarge: batteryNet === null ? null : Math.max(batteryNet, 0),
     batterySoc,
     homeEntityW: watts(hass, config.home?.entity),
-    consumers: (config.consumers?.devices ?? []).map((d) => ({
-      id: d.entity,
-      entity: d.entity,
-      name: d.name ?? friendlyName(hass, d.entity),
-      color: d.color ?? DEFAULT_CONSUMER_COLOR,
-      icon: d.icon,
-      w: watts(hass, d.entity),
-      parent: d.parent,
-    })),
+    consumers: consumersOf(hass, config, (d) => watts(hass, d.entity)),
+  };
+}
+
+/** Readings in energy mode: today's kWh of each `energy` counter, from the statistics snapshot. */
+export function readEnergyState(hass: HassLike, config: CardConfig, snap: EnergySnapshot): Readings {
+  const kwh = (id: string | undefined): number | null => (id ? snap.values[id] ?? null : null);
+  let gridImport = kwh(config.grid.energy?.consumption);
+  let gridExport = kwh(config.grid.energy?.production);
+  if (config.grid.invert) [gridImport, gridExport] = [gridExport, gridImport];
+
+  const solarSources = (config.solar?.sources ?? []).map((s) => ({
+    entity: s.entity, name: s.name ?? friendlyName(hass, s.entity), w: kwh(s.energy),
+  }));
+  let solarTotal: number | null = null;
+  if (config.solar) solarTotal = config.solar.energy ? kwh(config.solar.energy) : sum(solarSources.map((s) => s.w));
+
+  const bankCfgs = config.battery?.banks ?? [];
+  const banks = bankCfgs.map((b) => {
+    const entity = typeof b.power === 'string' ? b.power : b.power.discharge;
+    let charge = kwh(b.energy?.charge);
+    let discharge = kwh(b.energy?.discharge);
+    if (b.invert) [charge, discharge] = [discharge, charge];
+    const w = charge === null && discharge === null ? null : (discharge ?? 0) - (charge ?? 0);
+    return { entity, name: b.name ?? friendlyName(hass, entity), w, soc: number(hass, b.soc), charge, discharge };
+  });
+  const batteryCharge = sumKnown(banks.map((b) => b.charge));
+  const batteryDischarge = sumKnown(banks.map((b) => b.discharge));
+
+  return {
+    gridImport,
+    gridExport,
+    fossilPct: number(hass, config.low_carbon?.entity),
+    lowCarbon: snap.lowCarbon,
+    solarSources,
+    solarTotal,
+    banks,
+    batteryNet: batteryCharge === null && batteryDischarge === null ? null : (batteryDischarge ?? 0) - (batteryCharge ?? 0),
+    batteryCharge,
+    batteryDischarge,
+    batterySoc: batterySocOf(hass, bankCfgs, banks.map((b) => b.soc)),
+    homeEntityW: kwh(config.home?.energy),
+    consumers: consumersOf(hass, config, (d) => kwh(d.energy)),
   };
 }
