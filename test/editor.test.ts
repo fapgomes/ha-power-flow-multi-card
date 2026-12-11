@@ -85,7 +85,7 @@ describe('editor', () => {
 
   it('stores the layout only when vertical', async () => {
     const { el, changes } = await mount(base);
-    expect(form(el, 'layout').data).toEqual({ layout: 'horizontal', bold: false });
+    expect(form(el, 'layout').data).toEqual({ layout: 'horizontal', bold: false, mode: 'power', link_dashboard: false });
     change(el, 'layout', { layout: 'vertical' });
     expect(last(changes).layout).toBe('vertical');
     change(el, 'layout', { layout: 'horizontal' });
@@ -290,5 +290,69 @@ describe('getStubConfig', () => {
     expect(Card.getStubConfig({ states }).grid.entity).toBe('sensor.grid_power');
     expect(Card.getStubConfig({ states: { 'sensor.pc_power': states['sensor.pc_power'] } }).grid.entity).toBe('sensor.pc_power');
     expect(Card.getStubConfig().grid.entity).toBeTruthy();
+  });
+});
+
+describe('editor in energy mode', () => {
+  const energy: CardConfig = { ...base, mode: 'energy', grid: { entity: 'sensor.grid', energy: { consumption: 'e.gi', production: 'e.ge' } } };
+  const names = (f: HTMLElement) => ((f as unknown as { schema: { name: string }[] }).schema).map((s) => s.name);
+
+  it('sets the mode and the dashboard link, keeping only what differs from the defaults', async () => {
+    const { el, changes } = await mount(base);
+    expect(form(el, 'layout').data).toMatchObject({ mode: 'power', link_dashboard: false });
+    change(el, 'layout', { layout: 'horizontal', bold: false, mode: 'energy', link_dashboard: true });
+    expect(last(changes)).toMatchObject({ mode: 'energy', link_dashboard: true });
+    change(el, 'layout', { layout: 'horizontal', bold: false, mode: 'power', link_dashboard: false });
+    expect(last(changes)).not.toHaveProperty('mode');
+    expect(last(changes)).not.toHaveProperty('link_dashboard');
+  });
+
+  it('shows the energy fields only in energy mode', async () => {
+    const { el } = await mount(base);
+    expect(el.shadowRoot!.querySelector('ha-form[data-form="grid-energy"]')).toBeNull();
+    expect(names(form(el, 'device-0'))).not.toContain('energy');
+    expect(names(form(el, 'bank-0'))).not.toContain('energy_charge');
+    document.body.innerHTML = '';
+    const { el: e } = await mount(energy);
+    expect(form(e, 'grid-energy').data).toEqual({ consumption: 'e.gi', production: 'e.ge' });
+    expect(names(form(e, 'device-0'))).toEqual(expect.arrayContaining(['energy', 'min_energy']));
+    expect(names(form(e, 'bank-0'))).toEqual(expect.arrayContaining(['energy_charge', 'energy_discharge']));
+    expect(names(form(e, 'source-0'))).toContain('energy');
+    expect(names(form(e, 'solar'))).toContain('energy');
+    expect(names(form(e, 'home'))).toContain('energy');
+    expect(names(form(e, 'consumers'))).toContain('min_energy');
+  });
+
+  it('edits the grid energy counters', async () => {
+    const { el, changes } = await mount(energy);
+    change(el, 'grid-energy', { consumption: 'x', production: 'y' });
+    expect(last(changes).grid).toEqual({ entity: 'sensor.grid', energy: { consumption: 'x', production: 'y' } });
+    change(el, 'grid-energy', {});
+    expect(last(changes).grid).toEqual({ entity: 'sensor.grid' });
+  });
+
+  it('keeps the energy values when editing in power mode', async () => {
+    const cfg: CardConfig = {
+      ...base,
+      grid: { entity: 'sensor.grid', energy: { consumption: 'e.gi', production: 'e.ge' } },
+      solar: { entity: 'sensor.pv', energy: 'e.pv', sources: [{ entity: 'sensor.s1', name: 'S1', energy: 'e.s1' }] },
+      home: { energy: 'e.h' },
+      consumers: { ...base.consumers!, min_energy: 0.2, devices: [{ entity: 'sensor.a', name: 'A', energy: 'e.a', min_energy: 0.5 }] },
+    };
+    const { el, changes } = await mount(cfg);
+    change(el, 'device-0', { ...form(el, 'device-0').data, name: 'A2' });
+    expect(last(changes).consumers).toMatchObject({ min_energy: 0.2, devices: [{ name: 'A2', energy: 'e.a', min_energy: 0.5 }] });
+    await el.updateComplete;
+    change(el, 'grid', { mode: 'single', entity: 'sensor.grid2' });
+    expect(last(changes).grid).toEqual({ entity: 'sensor.grid2', energy: { consumption: 'e.gi', production: 'e.ge' } });
+    await el.updateComplete;
+    change(el, 'solar', { ...form(el, 'solar').data, show_idle_sources: true });
+    expect(last(changes).solar).toMatchObject({ energy: 'e.pv' });
+    await el.updateComplete;
+    change(el, 'source-0', { ...form(el, 'source-0').data, name: 'S' });
+    expect(last(changes).solar!.sources[0]).toEqual({ entity: 'sensor.s1', name: 'S', energy: 'e.s1' });
+    await el.updateComplete;
+    change(el, 'home', { ...form(el, 'home').data, show_consumers: false });
+    expect(last(changes).home).toEqual({ energy: 'e.h', show_consumers: false });
   });
 });

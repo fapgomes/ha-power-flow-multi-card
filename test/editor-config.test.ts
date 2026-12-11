@@ -106,3 +106,18 @@ describe('withSection', () => {
     expect(base.home).toEqual({ entity: 'sensor.h' });
   });
 });
+
+describe('energy fields', () => {
+  it('carries a bank\'s energy counters', () => {
+    const b = { power: 'sensor.p', soc: 'sensor.s', energy: { charge: 'e.c', discharge: 'e.d' } };
+    expect(bankToForm(b)).toMatchObject({ energy_charge: 'e.c', energy_discharge: 'e.d' });
+    expect(bankFromForm(bankToForm(b))).toEqual(b);
+    expect(bankFromForm({ mode: 'single', power: 'p', soc: 's', energy_charge: 'x' }).energy).toEqual({ charge: 'x', discharge: '' });
+    expect(bankFromForm({ mode: 'single', power: 'p', soc: 's' })).not.toHaveProperty('energy');
+  });
+  it('carries a device\'s energy counter and minimum', () => {
+    const d = { entity: 'sensor.a', energy: 'e.a', min_energy: 0.5 };
+    expect(deviceToForm(d)).toMatchObject({ energy: 'e.a', min_energy: 0.5 });
+    expect(deviceFromForm(deviceToForm(d))).toEqual(d);
+  });
+});

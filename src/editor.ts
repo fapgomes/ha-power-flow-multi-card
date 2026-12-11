@@ -53,6 +53,13 @@ const TEXT = {
     h_bank_tap_entity: 'Power of this bank when empty', h_bank_hold_entity: 'State of charge of this bank when empty',
     capacity_mode: 'Capacity from', cap_value: 'Typed value', cap_entity: 'Sensor', capacity_entity: 'Capacity sensor',
     h_capacity_entity: 'In Wh, kWh or MWh; kWh when it has no unit',
+    card_mode: 'Mode', mode_power: 'Power', mode_energy: 'Energy', link_dashboard: 'Link to the Energy dashboard',
+    energy: 'Energy', energy_import: 'Imported energy', energy_export: 'Exported energy',
+    energy_charge: 'Charged energy', energy_discharge: 'Discharged energy',
+    solar_energy: 'Total energy (optional)', home_energy: 'Home energy (optional)',
+    min_energy: 'Minimum energy', h_min_energy: 'Consumers below this today are hidden',
+    h_device_min_energy: 'When set, replaces the global minimum energy',
+    h_energy: 'A counter with statistics, as in the Energy dashboard',
   },
   pt: {
     grid: 'Rede', low_carbon: 'Low-carbon', home: 'Casa', solar: 'Solar', battery: 'Bateria', consumers: 'Consumos',
@@ -87,6 +94,13 @@ const TEXT = {
     h_bank_tap_entity: 'Se vazia, é a potência deste banco', h_bank_hold_entity: 'Se vazia, é o estado de carga deste banco',
     capacity_mode: 'Origem da capacidade', cap_value: 'Valor escrito', cap_entity: 'Sensor', capacity_entity: 'Sensor da capacidade',
     h_capacity_entity: 'Em Wh, kWh ou MWh; kWh se não tiver unidade',
+    card_mode: 'Modo', mode_power: 'Potência', mode_energy: 'Energia', link_dashboard: 'Link para o dashboard de Energia',
+    energy: 'Energia', energy_import: 'Energia importada', energy_export: 'Energia exportada',
+    energy_charge: 'Energia carregada', energy_discharge: 'Energia descarregada',
+    solar_energy: 'Energia total (opcional)', home_energy: 'Energia da casa (opcional)',
+    min_energy: 'Energia mínima', h_min_energy: 'Os consumos abaixo disto hoje não aparecem',
+    h_device_min_energy: 'Se preenchida, substitui a energia mínima global',
+    h_energy: 'Um contador com estatísticas, como no dashboard de Energia',
   },
 };
 type Key = keyof typeof TEXT.en;
@@ -187,12 +201,21 @@ export class PowerFlowMultiCardEditor extends LitElement {
     const consumers = cfg.consumers ?? { devices: [] };
     const devices = consumers.devices ?? [];
     const { devices: _d, ...settings } = consumers;
+    // Energy fields show only in energy mode; their values stay in the config either way.
+    const energyMode = cfg.mode === 'energy';
+    const energyField = (name: string, helper = 'h_energy'): Schema[] => (energyMode ? [{ name, selector: sensor, helper }] : []);
+    const kwh = { number: { min: 0, step: 0.01, mode: 'box', unit_of_measurement: 'kWh' } };
 
-    const setSolar = (patch: { entity?: string; sources?: SolarSourceConfig[]; show_idle_sources?: boolean; name_inside?: boolean; show_name?: boolean }) => {
-      const next = { entity: solar.entity, sources, show_idle_sources: solar.show_idle_sources, name_inside: solar.name_inside, show_name: solar.show_name, ...patch };
+    const setSolar = (patch: { entity?: string; energy?: string; sources?: SolarSourceConfig[]; show_idle_sources?: boolean; name_inside?: boolean; show_name?: boolean }) => {
+      const next = {
+        entity: solar.entity, energy: solar.energy, sources, show_idle_sources: solar.show_idle_sources, name_inside: solar.name_inside, show_name: solar.show_name, ...patch,
+      };
       const list = next.sources ?? [];
-      this.emit(withSection(cfg, 'solar', next.entity || list.length
-        ? { ...compact({ entity: next.entity, show_idle_sources: next.show_idle_sources }), ...offOnly({ show_name: next.show_name, name_inside: next.name_inside }), sources: list }
+      this.emit(withSection(cfg, 'solar', next.entity || next.energy || list.length
+        ? {
+          ...compact({ entity: next.entity, energy: next.energy, show_idle_sources: next.show_idle_sources }),
+          ...offOnly({ show_name: next.show_name, name_inside: next.name_inside }), sources: list,
+        }
         : undefined));
     };
     const setBattery = (patch: Partial<NonNullable<CardConfig['battery']>>) => {
@@ -253,8 +276,10 @@ export class PowerFlowMultiCardEditor extends LitElement {
     const setGrid = (next: CardConfig['grid']) => {
       // Read the latest config: two changes can land before the next render.
       const current = this.config ?? cfg;
-      const { show_name, name_inside, ...rest } = { show_name: current.grid?.show_name, name_inside: current.grid?.name_inside, ...next };
-      this.emit(withSection(current, 'grid', { ...rest, ...offOnly({ show_name, name_inside }) }));
+      const { show_name, name_inside, energy, ...rest } = {
+        show_name: current.grid?.show_name, name_inside: current.grid?.name_inside, energy: current.grid?.energy, ...next,
+      };
+      this.emit(withSection(current, 'grid', { ...rest, ...(energy ? { energy } : {}), ...offOnly({ show_name, name_inside }) }));
     };
     const setConsumers = (s: Data, list: DeviceConfig[]) => {
       const { show_name, name_inside, show_percent, ...rest } = s;
@@ -280,6 +305,7 @@ export class PowerFlowMultiCardEditor extends LitElement {
         ? { name: 'capacity_entity', selector: { entity: { filter: { domain: ['sensor', 'number', 'input_number'] } } }, helper: 'h_capacity_entity' }
         : { name: 'capacity', selector: { number: { min: 0, step: 0.1, mode: 'box', unit_of_measurement: 'kWh' } } },
       { name: 'invert', selector: { boolean: {} } },
+      ...energyField('energy_charge'), ...energyField('energy_discharge'),
     ];
     const deviceSchema: Schema[] = [
       { name: 'entity', selector: sensor },
@@ -287,6 +313,8 @@ export class PowerFlowMultiCardEditor extends LitElement {
       { name: 'icon', selector: { icon: {} } },
       { name: 'color', selector: { color_rgb: {} } },
       { name: 'min_power', selector: { number: { min: 0, mode: 'box', unit_of_measurement: 'W' } }, helper: 'h_device_min' },
+      ...energyField('energy'),
+      ...(energyMode ? [{ name: 'min_energy', selector: kwh, helper: 'h_device_min_energy' }] : []),
     ];
     // A child can hang from any other top-level device (one level only).
     const withParent = (d: DeviceConfig): Schema[] => [...deviceSchema, {
@@ -300,6 +328,7 @@ export class PowerFlowMultiCardEditor extends LitElement {
       { name: 'columns', selector: number(1, 6, ''), helper: 'h_columns' },
       { name: 'max_visible', selector: number(0, 20, '') },
       { name: 'min_power', selector: number(0, undefined, 'W'), helper: 'h_min_power' },
+      ...(energyMode ? [{ name: 'min_energy', selector: kwh, helper: 'h_min_energy' }] : []),
       { name: 'sort_margin', selector: number(0, 100, '%'), helper: 'h_sort' },
       { name: 'sort_hold', selector: number(0, 600, 's') },
       { name: 'show_name', selector: { boolean: {} }, helper: 'h_show_names' },
@@ -311,16 +340,26 @@ export class PowerFlowMultiCardEditor extends LitElement {
 
     const layoutSchema: Schema[] = [{ name: 'layout', selector: { select: { mode: 'dropdown', options: [
       { value: 'horizontal', label: t('horizontal') }, { value: 'vertical', label: t('vertical') }] } }, helper: 'h_layout' },
-      { name: 'bold', selector: { boolean: {} } }];
+      { name: 'bold', selector: { boolean: {} } },
+      { name: 'mode', selector: { select: { mode: 'box', options: [{ value: 'power', label: t('mode_power') }, { value: 'energy', label: t('mode_energy') }] } } },
+      { name: 'link_dashboard', selector: { boolean: {} } }];
+    const gridEnergy = compact({ consumption: cfg.grid?.energy?.consumption, production: cfg.grid?.energy?.production });
 
     return html`
-      ${this.form('layout', { layout: cfg.layout ?? 'horizontal', bold: !!cfg.bold }, layoutSchema, (v) => {
-        const current = this.config ?? cfg;
-        const next = withSection(current, 'layout', v.layout === 'vertical' ? 'vertical' : undefined);
-        this.emit(withSection(next, 'bold', v.bold ? true : undefined));
-      })}
+      ${this.form('layout', { layout: cfg.layout ?? 'horizontal', bold: !!cfg.bold, mode: cfg.mode ?? 'power', link_dashboard: !!cfg.link_dashboard },
+        layoutSchema, (v) => {
+          let next = this.config ?? cfg;
+          next = withSection(next, 'layout', v.layout === 'vertical' ? 'vertical' : undefined);
+          next = withSection(next, 'bold', v.bold ? true : undefined);
+          next = withSection(next, 'mode', v.mode === 'energy' ? 'energy' : undefined);
+          this.emit(withSection(next, 'link_dashboard', v.link_dashboard ? true : undefined));
+        }, { mode: 'card_mode' })}
       ${this.panel('grid', 'mdi:transmission-tower', html`
         ${this.form('grid', grid, gridSchema, (v) => setGrid(gridFromForm(v as GridForm)), { entity: 'grid_entity' })}
+        ${energyMode ? this.form('grid-energy', gridEnergy, [...energyField('consumption'), ...energyField('production')],
+          (v) => setGrid({ ...(this.config ?? cfg).grid, energy: v.consumption || v.production
+            ? { consumption: v.consumption ?? '', production: v.production ?? '' } : undefined }),
+          { consumption: 'energy_import', production: 'energy_export' }) : nothing}
         ${this.form('grid-name', { show_name: cfg.grid?.show_name !== false, name_inside: cfg.grid?.name_inside !== false }, nameOptions,
           (v) => setGrid({ ...(this.config ?? cfg).grid, show_name: v.show_name as boolean, name_inside: v.name_inside as boolean }), nameLabels)}
         ${this.form('low_carbon', {
@@ -333,14 +372,15 @@ export class PowerFlowMultiCardEditor extends LitElement {
 
       ${this.panel('solar', 'mdi:solar-power', html`
         ${this.form('solar', {
-          ...compact({ entity: solar.entity, show_idle_sources: solar.show_idle_sources }),
+          ...compact({ entity: solar.entity, energy: solar.energy, show_idle_sources: solar.show_idle_sources }),
           show_name: solar.show_name !== false, name_inside: solar.name_inside !== false,
-        }, [{ name: 'entity', selector: sensor, helper: 'h_solar' }, { name: 'show_idle_sources', selector: { boolean: {} }, helper: 'h_idle' }, ...nameOptions],
-          (v) => setSolar({ entity: v.entity, show_idle_sources: v.show_idle_sources, show_name: v.show_name, name_inside: v.name_inside }),
-          { entity: 'solar_total', show_idle_sources: 'show_idle', ...nameLabels })}
+        }, [{ name: 'entity', selector: sensor, helper: 'h_solar' }, ...energyField('energy', 'h_solar'),
+          { name: 'show_idle_sources', selector: { boolean: {} }, helper: 'h_idle' }, ...nameOptions],
+          (v) => setSolar({ entity: v.entity, energy: v.energy, show_idle_sources: v.show_idle_sources, show_name: v.show_name, name_inside: v.name_inside }),
+          { entity: 'solar_total', energy: 'solar_energy', show_idle_sources: 'show_idle', ...nameLabels })}
         ${this.list<SolarSourceConfig>('sources', sources, (s) => this.name(s.entity, s.name),
-          (s, i) => this.form(`source-${i}`, compact({ entity: s.entity, name: s.name, icon: s.icon }), deviceSchema.slice(0, 3),
-            (v) => setSolar({ sources: replaceItem(sources, i, { entity: v.entity ?? '', ...compact({ name: v.name, icon: v.icon }) }) })),
+          (s, i) => this.form(`source-${i}`, compact({ entity: s.entity, name: s.name, icon: s.icon, energy: s.energy }), [...deviceSchema.slice(0, 3), ...energyField('energy')],
+            (v) => setSolar({ sources: replaceItem(sources, i, { entity: v.entity ?? '', ...compact({ name: v.name, icon: v.icon, energy: v.energy }) }) })),
           (list) => setSolar({ sources: list }), () => ({ entity: '' }))}`)}
 
       ${this.panel('battery', 'mdi:battery-high', html`
@@ -355,12 +395,16 @@ export class PowerFlowMultiCardEditor extends LitElement {
           (v) => setBattery({ tap_action: undefined, hold_action: undefined, double_tap_action: undefined, ...actionsFromForm(v) }),
           batteryActions.labels)) : nothing}`)}
 
-      ${this.panel('home', 'mdi:home', this.form('home', { ...compact({ entity: cfg.home?.entity }), show_consumers: cfg.home?.show_consumers !== false },
-        [{ name: 'entity', selector: sensor, helper: 'h_home' }, { name: 'show_consumers', selector: { boolean: {} }, helper: 'h_show_consumers' }],
+      ${this.panel('home', 'mdi:home', this.form('home', { ...compact({ entity: cfg.home?.entity, energy: cfg.home?.energy }), show_consumers: cfg.home?.show_consumers !== false },
+        [{ name: 'entity', selector: sensor, helper: 'h_home' }, ...energyField('energy', 'h_home'),
+          { name: 'show_consumers', selector: { boolean: {} }, helper: 'h_show_consumers' }],
         (v) => {
-          const home = { ...compact({ entity: v.entity as string | undefined }), ...offOnly({ show_consumers: v.show_consumers as boolean | undefined }) };
+          const home = {
+            ...compact({ entity: v.entity as string | undefined, energy: v.energy as string | undefined }),
+            ...offOnly({ show_consumers: v.show_consumers as boolean | undefined }),
+          };
           this.emit(withSection(cfg, 'home', Object.keys(home).length ? home : undefined));
-        }, { entity: 'home_entity' }))}
+        }, { entity: 'home_entity', energy: 'home_energy' }))}
 
       ${this.panel('consumers', 'mdi:power-plug', html`
         ${this.form('consumers', { ...settings, show_name: consumers.show_name !== false, name_inside: consumers.name_inside !== false, show_percent: consumers.show_percent !== false },
